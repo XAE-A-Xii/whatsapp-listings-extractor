@@ -51,7 +51,11 @@ class AutoRunWorker(
 
     private suspend fun runInventory(): Result {
         val context = applicationContext
-        if (!AutoRunSettings.isEnabled(context)) return failure("Daily auto-run is disabled")
+        // A run already queued when the user switched auto-run off: stop quietly.
+        if (!AutoRunSettings.isEnabled(context)) {
+            AutoRunSettings.cancel(context)
+            return Result.success()
+        }
         val backupTree = AutoRunSettings.backupTreeUri(context)
             ?: return failure("Backup folder is missing")
         val outputTree = AutoRunSettings.outputTreeUri(context)
