@@ -27,15 +27,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import com.privacy.whatsappdecryptor.core.inventory.InventoryWindow.FIFTEEN_DAYS
+import com.privacy.whatsappdecryptor.core.inventory.InventoryWindow.MAX_DAYS
+import com.privacy.whatsappdecryptor.core.inventory.InventoryWindow.MIN_DAYS
+import com.privacy.whatsappdecryptor.core.inventory.InventoryWindow.ONE_MONTH
 import com.privacy.whatsappdecryptor.ui.fold.Fold6CoverPreview
 import com.privacy.whatsappdecryptor.ui.fold.Fold6InnerPreview
 import com.privacy.whatsappdecryptor.ui.theme.Spacing
 import com.privacy.whatsappdecryptor.ui.theme.WhatsAppDecryptorTheme
 
-private const val FIFTEEN_DAYS = 15L
-private const val ONE_MONTH = 30L
-private const val MIN_DAYS = 1L
-private const val MAX_DAYS = 90L
 
 /**
  * Stateless segmented picker for selecting the rolling scan window (15 days, 1 month, or custom 1–90 days).
