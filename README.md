@@ -20,7 +20,7 @@ Before writing any code, I did the whole process by hand to learn the existing w
 - **Listing extraction.** Rule-based (regular expressions, not machine learning). Reads text messages from active group chats and extracts date, time, posted by, deal type, property type, project or society, location, BHK, size, sale price (Cr), rent per month, rate per sq ft, contact number, times posted and the full message.
 - **Project registry.** Known projects are marked "IN" and everything else "OUT". You can add your own societies with aliases, promote an OUT society to IN, and edit, delete or manually add listings.
 - **Deduplication.** Per-run SQLite consolidation on disk. The earliest exact repost of the same normalised dealer and message is kept, and older distinct ads for the same society and dealer are marked as duplicates, using timestamps and stable tie-breaking.
-- **CSV export.** Master inventory CSV for the last 1 month (default) or 3 months, counted from the first day of the month N months before the latest message. Also per-project CSVs and a ZIP of all project CSVs. The master CSV is streamed to a staging file that replaces the shareable export only when the write finishes.
+- **CSV export.** Master inventory CSV, per-project CSVs and a ZIP of all project CSVs for a rolling scan window picked on the Project Sub-Excels screen: 15 days, 1 month (30 days, the default) or Custom 1–90 days, starting at 00:00 on the date N days before the newest message in the backup. Export file names carry the window suffix (for example, `Inventory_<Project>_15d.csv`, `..._30d.csv` or `..._30d.zip`). The master CSV is streamed to a staging file that replaces the shareable export only when the write finishes.
 - **Caching.** A persistent parsed-text cache (`noBackupFilesDir/inventory_cache/parsed-text.db`, up to 256 entries held in memory) avoids re-parsing messages between runs.
 - **Tests.** 39 JUnit 5 tests in `core-crypto`, including an end-to-end decryption test against a sample backup fixture.
 - **CI releases.** GitHub Actions builds a debug APK on every push to `main`/`master` and publishes it as a GitHub release.
@@ -70,7 +70,7 @@ Both runners use the **parent directory** of the project as their working direct
 ```bash
 # Put msgstore.db.crypt15 and backup_key.txt (your 64-digit key) in the parent directory, then:
 ./gradlew :core-crypto:runDecrypt     # writes msgstore_decrypted.db
-./gradlew :core-crypto:runInventory   # writes Master_Important_Dealer_Inventory_test.csv (last 3 months)
+./gradlew :core-crypto:runInventory   # writes Master_Important_Dealer_Inventory_test.csv (last 30 days)
 ```
 
 ## Tests
