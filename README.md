@@ -22,7 +22,7 @@ Before writing any code, I did the whole process by hand to learn the existing w
 - **Deduplication.** Per-run SQLite consolidation on disk. The earliest exact repost of the same normalised dealer and message is kept, and older distinct ads for the same society and dealer are marked as duplicates, using timestamps and stable tie-breaking.
 - **CSV export.** Master inventory CSV, per-project CSVs and a ZIP of all project CSVs for a rolling scan window picked on the Project Sub-Excels screen: 15 days, 1 month (30 days, the default) or Custom 1–90 days, starting at 00:00 on the date N days before the newest message in the backup. Export file names carry the window suffix (for example, `Inventory_<Project>_15d.csv`, `..._30d.csv` or `..._30d.zip`). The master CSV is streamed to a staging file that replaces the shareable export only when the write finishes.
 - **Caching.** A persistent parsed-text cache (`noBackupFilesDir/inventory_cache/parsed-text.db`, up to 256 entries held in memory) avoids re-parsing messages between runs.
-- **Tests.** 39 JUnit 5 tests in `core-crypto`, including an end-to-end decryption test against a sample backup fixture.
+- **Tests.** 43 JUnit 5 tests in `core-crypto`, including an end-to-end decryption test against a sample backup fixture.
 - **CI releases.** GitHub Actions builds a debug APK on every push to `main`/`master` and publishes it as a GitHub release.
 
 ## Architecture
