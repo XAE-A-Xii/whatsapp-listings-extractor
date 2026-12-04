@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.privacy.whatsappdecryptor.core.inventory.InventoryWindow
 import com.privacy.whatsappdecryptor.core.service.DecryptionForegroundService
 import com.privacy.whatsappdecryptor.ui.fold.FoldPosture
 import com.privacy.whatsappdecryptor.ui.fold.foldPosture
@@ -74,6 +73,7 @@ class MainActivity : ComponentActivity() {
                     val projectScanProgress by viewModel.projectScanProgress.collectAsStateWithLifecycle()
                     val projectSearchQuery by viewModel.projectSearchQuery.collectAsStateWithLifecycle()
                     val projectStatusFilter by viewModel.projectStatusFilter.collectAsStateWithLifecycle()
+                    val scanWindowDays by viewModel.scanWindowDays.collectAsStateWithLifecycle()
 
                     // IN Listings States
                     val inProjectSummaries by viewModel.inProjectSummaries.collectAsStateWithLifecycle()
@@ -289,25 +289,27 @@ class MainActivity : ComponentActivity() {
                                         onSearchQueryChanged = viewModel::onProjectSearchQueryChanged,
                                         statusFilter = projectStatusFilter,
                                         onStatusFilterChanged = viewModel::onProjectStatusFilterChanged,
+                                        scanWindowDays = scanWindowDays,
+                                        onScanWindowChanged = viewModel::onScanWindowChanged,
                                         onScanProjects = {
                                             viewModel.scanProjectInventory(
                                                 this@MainActivity,
-                                                InventoryWindow.LAST_WEEK,
+                                                scanWindowDays,
                                                 forceRefresh = true
                                             )
                                         },
                                         onExportSingleProject = { proj ->
-                                            viewModel.exportSingleProjectSubExcel(this@MainActivity, proj, InventoryWindow.LAST_WEEK) { shareFile ->
+                                            viewModel.exportSingleProjectSubExcel(this@MainActivity, proj, scanWindowDays) { shareFile ->
                                                 shareFile(shareFile, "text/csv", "Sub-Excel: ${proj.society}", "Share ${proj.society} Sub-Excel")
                                             }
                                         },
                                         onExportAllZip = {
-                                            viewModel.exportAllProjectsZip(this@MainActivity, InventoryWindow.LAST_WEEK) { zipFile ->
+                                            viewModel.exportAllProjectsZip(this@MainActivity, scanWindowDays) { zipFile ->
                                                 shareFile(zipFile, "application/zip", "All Project Sub-Excels", "Share All Project Sub-Excels (ZIP)")
                                             }
                                         },
                                         onExportMasterCsv = {
-                                            viewModel.exportMasterPropertyInventory(this@MainActivity, InventoryWindow.LAST_WEEK) { csvFile ->
+                                            viewModel.exportMasterPropertyInventory(this@MainActivity, scanWindowDays) { csvFile ->
                                                 shareFile(csvFile, "text/csv", "Master Property Inventory", "Share Master Inventory CSV")
                                             }
                                         },
@@ -328,7 +330,7 @@ class MainActivity : ComponentActivity() {
                                         onScanProjects = {
                                             viewModel.scanProjectInventory(
                                                 this@MainActivity,
-                                                InventoryWindow.LAST_WEEK,
+                                                scanWindowDays,
                                                 forceRefresh = true
                                             )
                                         },
@@ -339,17 +341,17 @@ class MainActivity : ComponentActivity() {
                                             viewModel.removeCustomInSociety(name, this@MainActivity)
                                         },
                                         onExportSingleProject = { proj ->
-                                            viewModel.exportSingleProjectSubExcel(this@MainActivity, proj, InventoryWindow.LAST_WEEK) { shareFile ->
+                                            viewModel.exportSingleProjectSubExcel(this@MainActivity, proj, scanWindowDays) { shareFile ->
                                                 shareFile(shareFile, "text/csv", "Sub-Excel: ${proj.society}", "Share ${proj.society} Sub-Excel")
                                             }
                                         },
                                         onExportMasterCsv = {
-                                            viewModel.exportMasterPropertyInventory(this@MainActivity, InventoryWindow.LAST_WEEK) { csvFile ->
+                                            viewModel.exportMasterPropertyInventory(this@MainActivity, scanWindowDays) { csvFile ->
                                                 shareFile(csvFile, "text/csv", "Master Property Inventory", "Share Master Inventory CSV")
                                             }
                                         },
                                         onExportAllZip = {
-                                            viewModel.exportAllProjectsZip(this@MainActivity, InventoryWindow.LAST_WEEK) { zipFile ->
+                                            viewModel.exportAllProjectsZip(this@MainActivity, scanWindowDays) { zipFile ->
                                                 shareFile(zipFile, "application/zip", "All Project Sub-Excels", "Share All Project Sub-Excels (ZIP)")
                                             }
                                         },
