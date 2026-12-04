@@ -20,10 +20,10 @@ object InventoryRunner {
         val reader = WhatsAppDatabaseReader.open(dbFile)
 
         // Reference date: rolling 30 days from today
-        val cutoffMillis = InventoryWindow.cutoff(LocalDate.now(), InventoryWindow.ONE_MONTH)
-            .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val cutoffDate = InventoryWindow.cutoff(LocalDate.now(), InventoryWindow.ONE_MONTH)
+        val cutoffMillis = cutoffDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-        println("Fetching text messages from all group chats since: $cutoffMillis")
+        println("Fetching text messages from all group chats since: $cutoffDate")
 
         var extractedCount = 0
         var totalRows = 0
