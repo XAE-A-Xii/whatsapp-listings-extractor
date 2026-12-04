@@ -19,9 +19,10 @@ class InventoryPipeline(private val context: Context) {
         sourceDb: File,
         days: Long,
         forceRefresh: Boolean,
-        onProgress: ((Int, String) -> Unit)? = null
+        onProgress: ((Int, String) -> Unit)? = null,
+        alsoKeepDays: Long? = null
     ): Pair<File, File> = withContext(Dispatchers.IO) {
-        buildStore(sourceDb, days, forceRefresh, onProgress) {}
+        buildStore(sourceDb, days, forceRefresh, onProgress, onPrepared = {}, alsoKeepDays = alsoKeepDays)
     }
 
     internal suspend fun buildStore(
@@ -29,7 +30,8 @@ class InventoryPipeline(private val context: Context) {
         days: Long,
         forceRefresh: Boolean,
         onProgress: ((Int, String) -> Unit)?,
-        onPrepared: (StreamingInventoryStore) -> Unit
+        onPrepared: (StreamingInventoryStore) -> Unit,
+        alsoKeepDays: Long? = null
     ): Pair<File, File> {
         val activeDir = File(context.noBackupFilesDir, "active_inventory").apply { mkdirs() }
         val listingsDb = File(activeDir, InventoryWindow.databaseName(days))
@@ -73,7 +75,7 @@ class InventoryPipeline(private val context: Context) {
             }
         }
         val existingNames = activeDir.list()?.toList().orEmpty()
-        staleListingDbs(existingNames, days).forEach { name ->
+        staleListingDbs(existingNames, days, alsoKeepDays).forEach { name ->
             File(activeDir, name).delete()
         }
         return Pair(listingsDb, parsedCacheDb)
@@ -161,10 +163,16 @@ internal inline fun <T> withInventoryStore(
 }
 
 // check: staleListingDbs(listOf("listings_15d.db", "listings_15d.db-wal", "listings_30d.db", "listings_45d.db", "listings_45d.db-shm", "listings_1m.db", "other.txt"), 30L) == listOf("listings_45d.db", "listings_45d.db-shm", "listings_1m.db")
-internal fun staleListingDbs(fileNames: List<String>, keepDays: Long): List<String> {
-    val keepBases = setOf(
+// check: staleListingDbs(listOf("listings_15d.db", "listings_45d.db", "listings_45d.db-wal", "listings_30d.db"), 15L, alsoKeepDays = 45L) == listOf("listings_30d.db")
+internal fun staleListingDbs(
+    fileNames: List<String>,
+    keepDays: Long,
+    alsoKeepDays: Long? = null
+): List<String> {
+    val keepBases = setOfNotNull(
         InventoryWindow.databaseName(keepDays),
-        InventoryWindow.databaseName(InventoryWindow.FIFTEEN_DAYS)
+        InventoryWindow.databaseName(InventoryWindow.FIFTEEN_DAYS),
+        alsoKeepDays?.let(InventoryWindow::databaseName)
     )
     val keepNames = keepBases.flatMapTo(HashSet()) { base ->
         listOf(base, "$base-wal", "$base-shm", "$base-journal")
