@@ -72,28 +72,28 @@ Plan: `tasks/plan.md`. Specs: `spec/`. Common commands:
 
 ## Wave C
 
-### Task 5: Extract InventoryPipeline from ChatViewModel  [M]
+### ✅ Task 5: Extract InventoryPipeline from ChatViewModel  [M]
 **Description:** Move `getOrCreateActiveStore` and the master-CSV / ZIP writing bodies into `InventoryPipeline` per contract; ViewModel keeps state flows and calls the pipeline. Pure move.
 **Acceptance:**
-- [ ] ViewModel no longer opens `StreamingInventoryStore` directly for scan/master/ZIP
-- [ ] Export outputs byte-identical for the same backup and window (compare before/after files)
+- [x] ViewModel no longer opens `StreamingInventoryStore` directly for scan/master/ZIP
+- [x] Export outputs byte-identical for the same backup and window (compare before/after files)
 **Verify:** `assembleDebug`; on-device scan + master CSV + ZIP + single-project export
 **Depends:** T3
 **Files:** `app/.../core/inventory/InventoryPipeline.kt` (new), `ChatViewModel.kt`
 
 ## Wave D
 
-### Task 8: Auto-run worker logic  [M]
+### ✅ Task 8: Auto-run worker logic  [M]
 **Description:** Implement `AutoRunWorker`: resolve `msgstore.db.crypt15` in backup tree; skip if lastModified unchanged; `setForeground` (dataSync) with progress; key via `KeyStorageManager`; `BackupDecryptor`; `InventoryPipeline` 15 d forced; write to staging then copy into output docs `Master Inventory 15d.csv` and `All Projects 15d.zip` (create-or-find, mode `"wt"`); success/failure notifications; `retry` if app scan/decrypt active.
 **Acceptance:**
-- [ ] Second run overwrites, no dated copies
-- [ ] Each failure cause (no key, lost permission, no backup, low space) gives a named notification and leaves yesterday's files intact
-- [ ] Manual window choice untouched by a run
+- [x] Second run overwrites, no dated copies
+- [x] Each failure cause (no key, lost permission, no backup, low space) gives a named notification and leaves yesterday's files intact
+- [x] Manual window choice untouched by a run
 **Verify:** `assembleDebug`; force run on device twice; revoke permission → failure notification
 **Depends:** T5, T6, T7
 **Files:** `app/.../core/auto/AutoRunWorker.kt`, `app/.../core/auto/OutputFolderWriter.kt` (new)
 
 ## Checkpoint 2: complete
 - [ ] All SPEC-daily-auto-run success criteria checked on the Fold 6
-- [ ] `INTERNET` absent from merged manifest
+- [x] `INTERNET` absent from merged manifest
 - [ ] Human review, then PR
