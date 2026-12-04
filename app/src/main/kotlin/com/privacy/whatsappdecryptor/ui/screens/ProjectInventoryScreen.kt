@@ -22,10 +22,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.privacy.whatsappdecryptor.core.inventory.InventoryWindow
 import com.privacy.whatsappdecryptor.core.inventory.ProjectInventorySummary
+import com.privacy.whatsappdecryptor.ui.components.ScanWindowPicker
+import com.privacy.whatsappdecryptor.ui.fold.Fold6CoverPreview
+import com.privacy.whatsappdecryptor.ui.fold.Fold6InnerPreview
 import com.privacy.whatsappdecryptor.ui.fold.FoldPosture
 import com.privacy.whatsappdecryptor.ui.fold.foldPosture
 import com.privacy.whatsappdecryptor.ui.theme.Spacing
+import com.privacy.whatsappdecryptor.ui.theme.WhatsAppDecryptorTheme
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -43,6 +48,8 @@ fun ProjectInventoryScreen(
     onSearchQueryChanged: (String) -> Unit,
     statusFilter: String,
     onStatusFilterChanged: (String) -> Unit,
+    scanWindowDays: Long,
+    onScanWindowChanged: (Long) -> Unit,
     onScanProjects: () -> Unit,
     onExportSingleProject: (ProjectInventorySummary) -> Unit,
     onExportAllZip: () -> Unit,
@@ -72,6 +79,7 @@ fun ProjectInventoryScreen(
         projectSummaries.sumOf { it.totalListings }
     }
     val cover = foldPosture() == FoldPosture.Cover
+    val windowLabel = if (scanWindowDays == 1L) "Last 1 day" else "Last $scanWindowDays days"
 
     Scaffold(
         topBar = {
@@ -104,7 +112,7 @@ fun ProjectInventoryScreen(
                                 text = if (projectSummaries.isNotEmpty()) {
                                     "${projectSummaries.size} projects • $totalListingsCount listings"
                                 } else {
-                                    "Last 7 days"
+                                    windowLabel
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -157,10 +165,16 @@ fun ProjectInventoryScreen(
                     verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                 ) {
                     Text(
-                        text = "Last 7 days",
+                        text = windowLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    ScanWindowPicker(
+                        selectedDays = scanWindowDays,
+                        onSelect = onScanWindowChanged,
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     if (cover) {
@@ -591,5 +605,71 @@ private fun ProjectCard(
             }
         }
     }
+}
+
+@Composable
+private fun ProjectInventoryScreenPreviewContent() {
+    val sampleProjects = listOf(
+        ProjectInventorySummary(
+            society = "SMART WORLD DXP",
+            status = "IN",
+            totalListings = 28,
+            uniqueDealers = 11,
+            latestTimestamp = 1_760_000_000_000L
+        ),
+        ProjectInventorySummary(
+            society = "M3M MANSION",
+            status = "IN",
+            totalListings = 19,
+            uniqueDealers = 8,
+            latestTimestamp = 1_759_950_000_000L
+        ),
+        ProjectInventorySummary(
+            society = "SOBHA CITY",
+            status = "IN",
+            totalListings = 12,
+            uniqueDealers = 6,
+            latestTimestamp = 1_759_900_000_000L
+        ),
+        ProjectInventorySummary(
+            society = "DLF THE ARBOUR",
+            status = "OUT",
+            totalListings = 9,
+            uniqueDealers = 5,
+            latestTimestamp = 1_759_850_000_000L
+        )
+    )
+    WhatsAppDecryptorTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            ProjectInventoryScreen(
+                projectSummaries = sampleProjects,
+                isScanning = false,
+                scanProgress = "",
+                searchQuery = "",
+                onSearchQueryChanged = {},
+                statusFilter = "ALL",
+                onStatusFilterChanged = {},
+                scanWindowDays = InventoryWindow.FIFTEEN_DAYS,
+                onScanWindowChanged = {},
+                onScanProjects = {},
+                onExportSingleProject = {},
+                onExportAllZip = {},
+                onExportMasterCsv = {},
+                onNavigateToSettings = {}
+            )
+        }
+    }
+}
+
+@Fold6CoverPreview
+@Composable
+private fun ProjectInventoryScreenCoverPreview() {
+    ProjectInventoryScreenPreviewContent()
+}
+
+@Fold6InnerPreview
+@Composable
+private fun ProjectInventoryScreenInnerPreview() {
+    ProjectInventoryScreenPreviewContent()
 }
 

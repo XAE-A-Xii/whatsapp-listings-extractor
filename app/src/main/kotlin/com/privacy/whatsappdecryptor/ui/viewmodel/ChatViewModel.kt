@@ -1,6 +1,7 @@
 package com.privacy.whatsappdecryptor.ui.viewmodel
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.privacy.whatsappdecryptor.core.database.AndroidWhatsAppDatabaseReader
 import com.privacy.whatsappdecryptor.core.database.model.ChatMessage
@@ -9,31 +10,31 @@ import com.privacy.whatsappdecryptor.core.export.JsonChatExporter
 import com.privacy.whatsappdecryptor.core.export.TxtChatExporter
 import android.content.Context
 import com.privacy.whatsappdecryptor.core.inventory.InventoryCsvWriter
+import com.privacy.whatsappdecryptor.core.inventory.InventoryLock
+import com.privacy.whatsappdecryptor.core.inventory.InventoryPipeline
 import com.privacy.whatsappdecryptor.core.inventory.InventoryWindow
 import com.privacy.whatsappdecryptor.core.inventory.AndroidInventorySql
 import com.privacy.whatsappdecryptor.core.inventory.StreamingInventoryStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
-import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.time.LocalDate
-import java.time.ZoneId
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import com.privacy.whatsappdecryptor.core.inventory.ProjectInventorySummary
 import com.privacy.whatsappdecryptor.core.inventory.ProjectRegistry
 import com.privacy.whatsappdecryptor.core.inventory.ManagedListing
 import com.privacy.whatsappdecryptor.core.inventory.ImportantDealerRow
 import com.privacy.whatsappdecryptor.core.inventory.CustomProjectRepository
+import com.privacy.whatsappdecryptor.core.inventory.withInventoryStore
 
 enum class ExportFormat(val label: String, val extension: String, val mimeType: String) {
     TXT("Plain Text (.txt)", "txt", "text/plain"),
@@ -54,7 +55,12 @@ sealed class DatabaseState {
     data class Error(val message: String) : DatabaseState()
 }
 
-class ChatViewModel : ViewModel() {
+class ChatViewModel(application: Application) : AndroidViewModel(application) {
+
+    private companion object {
+        const val PREFS_NAME = "app_prefs"
+        const val KEY_SCAN_WINDOW_DAYS = "scan_window_days"
+    }
 
     private var databaseSource: AndroidWhatsAppDatabaseReader? = null
     private var inventoryJob: Job? = null
@@ -101,8 +107,18 @@ class ChatViewModel : ViewModel() {
     private val _projectScanProgress = MutableStateFlow("")
     val projectScanProgress: StateFlow<String> = _projectScanProgress.asStateFlow()
 
-    private val _projectMonths = MutableStateFlow(1L)
-    val projectMonths: StateFlow<Long> = _projectMonths.asStateFlow()
+    private val _scanWindowDays = MutableStateFlow(readSavedScanWindow(application))
+    val scanWindowDays: StateFlow<Long> = _scanWindowDays.asStateFlow()
+
+    private fun readSavedScanWindow(context: Context): Long {
+        val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_SCAN_WINDOW_DAYS, InventoryWindow.ONE_MONTH)
+        return if (saved in InventoryWindow.MIN_DAYS..InventoryWindow.MAX_DAYS) {
+            saved
+        } else {
+            InventoryWindow.ONE_MONTH
+        }
+    }
 
     private val _inListings = MutableStateFlow<List<ManagedListing>>(emptyList())
     val inListings: StateFlow<List<ManagedListing>> = _inListings.asStateFlow()
@@ -157,7 +173,7 @@ class ChatViewModel : ViewModel() {
     private fun loadCachedProjectSummaries(databaseFile: File) {
         viewModelScope.launch(Dispatchers.IO) {
             CustomProjectRepository.loadAndSync(databaseFile.parentFile)
-            val listingsDb = activeListingsDb(databaseFile.parentFile, _projectMonths.value)
+            val listingsDb = activeListingsDb(databaseFile.parentFile, _scanWindowDays.value)
             val cacheDb = File(databaseFile.parentFile, "inventory_cache/parsed-text.db")
             if (listingsDb.exists() && cacheDb.exists()) {
                 runCatching {
@@ -187,41 +203,48 @@ class ChatViewModel : ViewModel() {
         _projectStatusFilter.value = filter
     }
 
-    fun onProjectMonthsChanged(months: Long, context: Context? = null) {
-        if (_projectMonths.value == months) return
-        _projectMonths.value = months
-        context?.let { ctx ->
-            val databaseFile = (_dbState.value as? DatabaseState.Ready)?.file
-            val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, months) }
-            if (listingsDb?.exists() == true) {
-                // If this timeframe was already scanned and cached, load it immediately into UI
-                viewModelScope.launch(Dispatchers.IO) {
-                    val cacheDb = File(databaseFile.parentFile, "inventory_cache/parsed-text.db")
-                    runCatching {
-                        AndroidInventorySql(listingsDb).use { work ->
-                            AndroidInventorySql(cacheDb).use { cache ->
-                                StreamingInventoryStore(work, cache).use { store ->
-                                    _projectSummaries.value = store.getProjectSummaries()
-                                    _inProjectSummaries.value = store.getCuratedInProjectSummaries()
-                                    _outProjectSummaries.value = store.getOutProjectSummaries()
-                                    _inListings.value = store.getInListings(
-                                        searchQuery = _inListingsSearchQuery.value.takeIf { it.isNotBlank() },
-                                        societyFilter = _inListingsSocietyFilter.value
-                                    )
-                                }
+    fun onScanWindowChanged(days: Long, context: Context? = null) {
+        require(days in InventoryWindow.MIN_DAYS..InventoryWindow.MAX_DAYS) {
+            "Window must be between ${InventoryWindow.MIN_DAYS} and ${InventoryWindow.MAX_DAYS} days, got $days"
+        }
+        if (_scanWindowDays.value == days) return
+        _scanWindowDays.value = days
+        val appContext = (context ?: getApplication<Application>()).applicationContext
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_SCAN_WINDOW_DAYS, days)
+            .apply()
+
+        val databaseFile = (_dbState.value as? DatabaseState.Ready)?.file
+        val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, days) }
+        if (listingsDb?.exists() == true) {
+            // If this timeframe was already scanned and cached, load it immediately into UI
+            viewModelScope.launch(Dispatchers.IO) {
+                val cacheDb = File(databaseFile.parentFile, "inventory_cache/parsed-text.db")
+                runCatching {
+                    AndroidInventorySql(listingsDb).use { work ->
+                        AndroidInventorySql(cacheDb).use { cache ->
+                            StreamingInventoryStore(work, cache).use { store ->
+                                _projectSummaries.value = store.getProjectSummaries()
+                                _inProjectSummaries.value = store.getCuratedInProjectSummaries()
+                                _outProjectSummaries.value = store.getOutProjectSummaries()
+                                _inListings.value = store.getInListings(
+                                    searchQuery = _inListingsSearchQuery.value.takeIf { it.isNotBlank() },
+                                    societyFilter = _inListingsSocietyFilter.value
+                                )
                             }
                         }
                     }
                 }
-            } else {
-                // Not yet scanned: do NOT auto-scan, clear list so user can tap 'Scan Projects' when ready
-                _projectSummaries.value = emptyList()
-                _inProjectSummaries.value = ProjectRegistry.getAllTargetProjectNames().map {
-                    ProjectInventorySummary(it, "IN", 0, 0, 0L)
-                }
-                _outProjectSummaries.value = emptyList()
-                _inListings.value = emptyList()
             }
+        } else {
+            // Not yet scanned: do NOT auto-scan, clear list so user can tap 'Scan Projects' when ready
+            _projectSummaries.value = emptyList()
+            _inProjectSummaries.value = ProjectRegistry.getAllTargetProjectNames().map {
+                ProjectInventorySummary(it, "IN", 0, 0, 0L)
+            }
+            _outProjectSummaries.value = emptyList()
+            _inListings.value = emptyList()
         }
     }
 
@@ -239,13 +262,13 @@ class ChatViewModel : ViewModel() {
         _outListingsSearchQuery.value = query
     }
 
-    fun loadInListings(context: Context, months: Long = _projectMonths.value) {
+    fun loadInListings(context: Context, days: Long = _scanWindowDays.value) {
         val appContext = context.applicationContext
         val databaseFile = (_dbState.value as? DatabaseState.Ready)?.file
-        val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, months) }
+        val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, days) }
         if (listingsDb == null || !listingsDb.exists()) {
             if (databaseFile != null && databaseFile.exists() && inventoryJob?.isActive != true) {
-                scanProjectInventory(appContext, months, forceRefresh = false)
+                scanProjectInventory(appContext, days, forceRefresh = false)
             }
             return
         }
@@ -277,10 +300,10 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    fun loadOutListings(context: Context, months: Long = _projectMonths.value) {
+    fun loadOutListings(context: Context, days: Long = _scanWindowDays.value) {
         val appContext = context.applicationContext
         val databaseFile = (_dbState.value as? DatabaseState.Ready)?.file
-        val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, months) }
+        val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, days) }
         if (listingsDb == null || !listingsDb.exists()) return
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -308,9 +331,9 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val clean = society.trim().uppercase()
             CustomProjectRepository.addCustomProject(appContext, clean)
-            val months = _projectMonths.value
+            val days = _scanWindowDays.value
             val databaseFile = (_dbState.value as? DatabaseState.Ready)?.file
-            val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, months) }
+            val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, days) }
             val cacheDb = databaseFile?.let { File(it.parentFile, "inventory_cache/parsed-text.db") }
             var count = 0
             if (listingsDb?.exists() == true && cacheDb?.exists() == true) {
@@ -346,9 +369,9 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val clean = society.trim().uppercase()
             CustomProjectRepository.addCustomProject(appContext, clean, aliases)
-            val months = _projectMonths.value
+            val days = _scanWindowDays.value
             val databaseFile = (_dbState.value as? DatabaseState.Ready)?.file
-            val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, months) }
+            val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, days) }
             val cacheDb = databaseFile?.let { File(it.parentFile, "inventory_cache/parsed-text.db") }
             if (listingsDb?.exists() == true && cacheDb?.exists() == true) {
                 runCatching {
@@ -383,9 +406,9 @@ class ChatViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val clean = society.trim().uppercase()
             CustomProjectRepository.removeCustomProject(appContext, clean)
-            val months = _projectMonths.value
+            val days = _scanWindowDays.value
             val databaseFile = (_dbState.value as? DatabaseState.Ready)?.file
-            val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, months) }
+            val listingsDb = databaseFile?.let { activeListingsDb(it.parentFile, days) }
             val cacheDb = databaseFile?.let { File(it.parentFile, "inventory_cache/parsed-text.db") }
             if (listingsDb?.exists() == true && cacheDb?.exists() == true) {
                 runCatching {
@@ -415,12 +438,12 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    fun updateListing(context: Context, id: String, updatedRow: ImportantDealerRow, months: Long = _projectMonths.value) {
+    fun updateListing(context: Context, id: String, updatedRow: ImportantDealerRow, days: Long = _scanWindowDays.value) {
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
             _isLoadingInListings.value = true
             try {
-                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(appContext, months, false)
+                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(InventoryPipeline(appContext), days, false)
                 AndroidInventorySql(listingsDb).use { work ->
                     AndroidInventorySql(parsedCacheDb).use { cache ->
                         StreamingInventoryStore(work, cache).use { store ->
@@ -439,12 +462,12 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    fun deleteListing(context: Context, id: String, months: Long = _projectMonths.value) {
+    fun deleteListing(context: Context, id: String, days: Long = _scanWindowDays.value) {
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
             _isLoadingInListings.value = true
             try {
-                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(appContext, months, false)
+                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(InventoryPipeline(appContext), days, false)
                 AndroidInventorySql(listingsDb).use { work ->
                     AndroidInventorySql(parsedCacheDb).use { cache ->
                         StreamingInventoryStore(work, cache).use { store ->
@@ -463,12 +486,12 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    fun addManualListing(context: Context, row: ImportantDealerRow, months: Long = _projectMonths.value) {
+    fun addManualListing(context: Context, row: ImportantDealerRow, days: Long = _scanWindowDays.value) {
         val appContext = context.applicationContext
         viewModelScope.launch(Dispatchers.IO) {
             _isLoadingInListings.value = true
             try {
-                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(appContext, months, false)
+                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(InventoryPipeline(appContext), days, false)
                 AndroidInventorySql(listingsDb).use { work ->
                     AndroidInventorySql(parsedCacheDb).use { cache ->
                         StreamingInventoryStore(work, cache).use { store ->
@@ -565,94 +588,43 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    private fun activeListingsDb(parent: File, window: Long): File {
-        return File(parent, "active_inventory/${InventoryWindow.databaseName(window)}")
+    private fun activeListingsDb(parent: File, days: Long): File {
+        return File(parent, "active_inventory/${InventoryWindow.databaseName(days)}")
     }
 
     private suspend fun getOrCreateActiveStore(
-        appContext: Context,
-        months: Long,
+        pipeline: InventoryPipeline,
+        days: Long,
         forceRefresh: Boolean = false,
         onProgress: ((Int, String) -> Unit)? = null
     ): Pair<File, File> = withContext(Dispatchers.IO) {
         val sourceFile = (_dbState.value as? DatabaseState.Ready)?.file ?: error("Database not loaded")
-        val activeDir = File(appContext.noBackupFilesDir, "active_inventory").apply { mkdirs() }
-        val listingsDb = File(activeDir, InventoryWindow.databaseName(months))
-        val cacheDir = File(appContext.noBackupFilesDir, "inventory_cache").apply { mkdirs() }
-        val parsedCacheDb = File(cacheDir, "parsed-text.db")
-
-        if (listingsDb.exists() && !forceRefresh) {
-            return@withContext Pair(listingsDb, parsedCacheDb)
-        }
-
-        listingsDb.delete()
-        File(listingsDb.parentFile, "${listingsDb.name}-wal").delete()
-        File(listingsDb.parentFile, "${listingsDb.name}-shm").delete()
-        File(listingsDb.parentFile, "${listingsDb.name}-journal").delete()
-        AndroidWhatsAppDatabaseReader.open(sourceFile).use { reader ->
-            val latest = reader.latestBackupTimestamp() ?: error("No messages found in this backup")
-            val latestDate = Instant.ofEpochMilli(latest).atZone(ZoneId.systemDefault()).toLocalDate()
-            val cutoff = InventoryWindow.cutoff(latestDate, months)
-            val cutoffMs = cutoff.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-
-            AndroidInventorySql(listingsDb).use { work ->
-                AndroidInventorySql(parsedCacheDb).use { cache ->
-                    StreamingInventoryStore(work, cache).use { store ->
-                        var groupDetail = ""
-                        reader.scanInventoryMessages(cutoffMs, { done, total, name ->
-                            coroutineContext.ensureActive()
-                            groupDetail = "Groups: $done / $total • Since $cutoff\n$name"
-                            onProgress?.invoke(store.processed, groupDetail)
-                        }) { message ->
-                            coroutineContext.ensureActive()
-                            store.add(message)
-                            if (store.processed % 500 == 0) {
-                                onProgress?.invoke(
-                                    store.processed,
-                                    "$groupDetail\nListings: ${store.extracted} • Reused texts: ${store.reused}"
-                                )
-                            }
-                        }
-                        onProgress?.invoke(store.processed, "Preparing deduplicated inventory…")
-                        store.prepare()
-                        val summaries = store.getProjectSummaries()
-                        _projectSummaries.value = summaries
-                        _inProjectSummaries.value = store.getCuratedInProjectSummaries()
-                        _outProjectSummaries.value = store.getOutProjectSummaries()
-                        _inListings.value = store.getInListings(
-                            searchQuery = _inListingsSearchQuery.value.takeIf { it.isNotBlank() },
-                            societyFilter = _inListingsSocietyFilter.value
-                        )
-                    }
-                }
-            }
-        }
-        Pair(listingsDb, parsedCacheDb)
+        pipeline.buildStore(sourceFile, days, forceRefresh, onProgress, ::publishInventory)
     }
 
-    fun scanProjectInventory(context: Context, months: Long = _projectMonths.value, forceRefresh: Boolean = false) {
+    private fun publishInventory(store: StreamingInventoryStore) {
+        _projectSummaries.value = store.getProjectSummaries()
+        _inProjectSummaries.value = store.getCuratedInProjectSummaries()
+        _outProjectSummaries.value = store.getOutProjectSummaries()
+        _inListings.value = store.getInListings(
+            searchQuery = _inListingsSearchQuery.value.takeIf { it.isNotBlank() },
+            societyFilter = _inListingsSocietyFilter.value
+        )
+    }
+
+    fun scanProjectInventory(context: Context, days: Long = _scanWindowDays.value, forceRefresh: Boolean = false) {
         if (inventoryJob?.isActive == true) return
         val appContext = context.applicationContext
         _isProjectScanning.value = true
         _projectScanProgress.value = "Starting project scan…"
         inventoryJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                CustomProjectRepository.loadAndSync(appContext)
-                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(appContext, months, forceRefresh) { processed, detail ->
-                    _projectScanProgress.value = "$detail (Messages: $processed)"
-                }
-                AndroidInventorySql(listingsDb).use { work ->
-                    AndroidInventorySql(parsedCacheDb).use { cache ->
-                        StreamingInventoryStore(work, cache).use { store ->
-                            _projectSummaries.value = store.getProjectSummaries()
-                            _inProjectSummaries.value = store.getCuratedInProjectSummaries()
-                            _outProjectSummaries.value = store.getOutProjectSummaries()
-                            _inListings.value = store.getInListings(
-                                searchQuery = _inListingsSearchQuery.value.takeIf { it.isNotBlank() },
-                                societyFilter = _inListingsSocietyFilter.value
-                            )
-                        }
+                InventoryLock.mutex.withLock {
+                    CustomProjectRepository.loadAndSync(appContext)
+                    val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(InventoryPipeline(appContext), days, forceRefresh) { processed, detail ->
+                        _projectScanProgress.value = "$detail (Messages: $processed)"
                     }
+                    withInventoryStore(listingsDb, parsedCacheDb, ::publishInventory)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -668,7 +640,7 @@ class ChatViewModel : ViewModel() {
     fun exportSingleProjectSubExcel(
         context: Context,
         project: ProjectInventorySummary,
-        months: Long = _projectMonths.value,
+        days: Long = _scanWindowDays.value,
         onShareReady: (File) -> Unit
     ) {
         if (inventoryJob?.isActive == true) return
@@ -676,30 +648,33 @@ class ChatViewModel : ViewModel() {
         inventoryJob = viewModelScope.launch(Dispatchers.IO) {
             _inventoryExportState.value = InventoryExportState.Processing(0, "Exporting sub-excel for ${project.society}…")
             try {
-                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(appContext, months, false)
-                val exportDir = File(appContext.cacheDir, "shared_exports").apply { mkdirs() }
-                val fileName = InventoryCsvWriter.subExcelFileName(project.society, months)
-                val exportFile = File(exportDir, fileName)
+                val exportFile = InventoryLock.mutex.withLock {
+                    val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(InventoryPipeline(appContext), days, false)
+                    val exportDir = File(appContext.cacheDir, "shared_exports").apply { mkdirs() }
+                    val fileName = InventoryCsvWriter.subExcelFileName(project.society, days)
+                    val exportFile = File(exportDir, fileName)
 
-                AndroidInventorySql(listingsDb).use { work ->
-                    AndroidInventorySql(parsedCacheDb).use { cache ->
-                        StreamingInventoryStore(work, cache).use { store ->
-                            FileOutputStream(exportFile).use { fos ->
-                                InventoryCsvWriter.writeCsv(fos) { emit ->
-                                    store.forEachRowForProject(project.society) { row ->
-                                        coroutineContext.ensureActive()
-                                        emit(row)
+                    AndroidInventorySql(listingsDb).use { work ->
+                        AndroidInventorySql(parsedCacheDb).use { cache ->
+                            StreamingInventoryStore(work, cache).use { store ->
+                                FileOutputStream(exportFile).use { fos ->
+                                    InventoryCsvWriter.writeCsv(fos) { emit ->
+                                        store.forEachRowForProject(project.society) { row ->
+                                            coroutineContext.ensureActive()
+                                            emit(row)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    _inventoryExportState.value = InventoryExportState.Complete(
+                        exportFile,
+                        project.totalListings,
+                        if (project.status == "IN") project.totalListings else 0
+                    )
+                    exportFile
                 }
-                _inventoryExportState.value = InventoryExportState.Complete(
-                    exportFile,
-                    project.totalListings,
-                    if (project.status == "IN") project.totalListings else 0
-                )
                 withContext(Dispatchers.Main) { onShareReady(exportFile) }
             } catch (e: CancellationException) {
                 _inventoryExportState.value = InventoryExportState.Idle
@@ -712,45 +687,36 @@ class ChatViewModel : ViewModel() {
 
     fun exportAllProjectsZip(
         context: Context,
-        months: Long = _projectMonths.value,
+        days: Long = _scanWindowDays.value,
         onShareReady: (File) -> Unit
     ) {
         if (inventoryJob?.isActive == true) return
         val appContext = context.applicationContext
+        val pipeline = InventoryPipeline(appContext)
         inventoryJob = viewModelScope.launch(Dispatchers.IO) {
             _inventoryExportState.value = InventoryExportState.Processing(0, "Packaging all project sub-excels into ZIP…")
             try {
-                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(appContext, months, false)
-                val exportDir = File(appContext.cacheDir, "shared_exports").apply { mkdirs() }
-                val zipFile = File(exportDir, "All_Projects_SubExcels_${LocalDate.now()}_${InventoryWindow.suffix(months)}.zip")
+                val zipFile = InventoryLock.mutex.withLock {
+                    val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(pipeline, days, false)
+                    val exportDir = File(appContext.cacheDir, "shared_exports").apply { mkdirs() }
+                    val zipFile = File(exportDir, "All_Projects_SubExcels_${LocalDate.now()}_${InventoryWindow.suffix(days)}.zip")
 
-                AndroidInventorySql(listingsDb).use { work ->
-                    AndroidInventorySql(parsedCacheDb).use { cache ->
-                        StreamingInventoryStore(work, cache).use { store ->
-                            val summaries = store.getProjectSummaries()
-                            ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
-                                summaries.forEachIndexed { index, proj ->
-                                    coroutineContext.ensureActive()
-                                    _inventoryExportState.value = InventoryExportState.Processing(
-                                        index, "Adding ${proj.society} (${index + 1}/${summaries.size}) to ZIP…"
-                                    )
-                                    val entry = ZipEntry(InventoryCsvWriter.subExcelFileName(proj.society, months))
-                                    zos.putNextEntry(entry)
-                                    InventoryCsvWriter.writeCsv(zos) { emit ->
-                                        store.forEachRowForProject(proj.society) { row ->
-                                            emit(row)
-                                        }
-                                    }
-                                    zos.closeEntry()
-                                }
-                            }
-                            _inventoryExportState.value = InventoryExportState.Complete(
-                                zipFile,
-                                summaries.size,
-                                summaries.count { it.status == "IN" }
+                    withInventoryStore(listingsDb, parsedCacheDb) { store ->
+                        val summaries = store.getProjectSummaries()
+                        val projects = pipeline.writeAllProjectsZip(
+                            store, summaries, days, FileOutputStream(zipFile)
+                        ) { index, total, name ->
+                            _inventoryExportState.value = InventoryExportState.Processing(
+                                index, "Adding $name (${index + 1}/$total) to ZIP…"
                             )
                         }
+                        _inventoryExportState.value = InventoryExportState.Complete(
+                            zipFile,
+                            projects,
+                            summaries.count { it.status == "IN" }
+                        )
                     }
+                    zipFile
                 }
                 withContext(Dispatchers.Main) { onShareReady(zipFile) }
             } catch (e: CancellationException) {
@@ -762,45 +728,45 @@ class ChatViewModel : ViewModel() {
         }
     }
 
-    fun exportMasterPropertyInventory(context: Context, months: Long = 1, onShareReady: (File) -> Unit) {
+    fun exportMasterPropertyInventory(
+        context: Context,
+        days: Long = _scanWindowDays.value,
+        onShareReady: (File) -> Unit
+    ) {
         if (inventoryJob?.isActive == true) return
-        require(months > 0)
+        require(days in InventoryWindow.MIN_DAYS..InventoryWindow.MAX_DAYS) {
+            "Window must be between ${InventoryWindow.MIN_DAYS} and ${InventoryWindow.MAX_DAYS} days, got $days"
+        }
         val appContext = context.applicationContext
+        val pipeline = InventoryPipeline(appContext)
         inventoryJob = viewModelScope.launch(Dispatchers.IO) {
             _inventoryExportState.value = InventoryExportState.Processing(0)
             try {
-                val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(appContext, months, false) { processed, detail ->
-                    _inventoryExportState.value = InventoryExportState.Processing(processed, detail)
-                }
-                val exportDir = File(appContext.cacheDir, "shared_exports").apply { mkdirs() }
-                val exportFile = File(exportDir, "Master Important Dealer Inventory ${LocalDate.now()} ${InventoryWindow.suffix(months)}.csv")
-                val staged = File(appContext.cacheDir, "master_inventory_staged.csv")
+                val exportFile = InventoryLock.mutex.withLock {
+                    val (listingsDb, parsedCacheDb) = getOrCreateActiveStore(pipeline, days, false) { processed, detail ->
+                        _inventoryExportState.value = InventoryExportState.Processing(processed, detail)
+                    }
+                    val exportDir = File(appContext.cacheDir, "shared_exports").apply { mkdirs() }
+                    val exportFile = File(exportDir, "Master Important Dealer Inventory ${LocalDate.now()} ${InventoryWindow.suffix(days)}.csv")
+                    val staged = File(appContext.cacheDir, "master_inventory_staged.csv")
 
-                AndroidInventorySql(listingsDb).use { work ->
-                    AndroidInventorySql(parsedCacheDb).use { cache ->
-                        StreamingInventoryStore(work, cache).use { store ->
-                            val summaries = store.getProjectSummaries()
-                            _projectSummaries.value = summaries
-                            var written = 0
-                            FileOutputStream(staged).use { output ->
-                                InventoryCsvWriter.writeCsv(output) { emit ->
-                                    store.forEachRow { row ->
-                                        coroutineContext.ensureActive()
-                                        emit(row)
-                                        written++
-                                        if (written % 500 == 0) {
-                                            _inventoryExportState.value = InventoryExportState.Processing(
-                                                written, "Writing Master CSV: $written rows"
-                                            )
-                                        }
-                                    }
+                    withInventoryStore(listingsDb, parsedCacheDb) { store ->
+                        val summaries = store.getProjectSummaries()
+                        _projectSummaries.value = summaries
+                        val written = FileOutputStream(staged).use { output ->
+                            pipeline.writeMasterCsv(store, output) { rows ->
+                                if (rows % 500 == 0) {
+                                    _inventoryExportState.value = InventoryExportState.Processing(
+                                        rows, "Writing Master CSV: $rows rows"
+                                    )
                                 }
                             }
-                            java.nio.file.Files.move(staged.toPath(), exportFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                            val targetIn = summaries.filter { it.status == "IN" }.sumOf { it.totalListings }
-                            _inventoryExportState.value = InventoryExportState.Complete(exportFile, written, targetIn)
                         }
+                        java.nio.file.Files.move(staged.toPath(), exportFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        val targetIn = summaries.filter { it.status == "IN" }.sumOf { it.totalListings }
+                        _inventoryExportState.value = InventoryExportState.Complete(exportFile, written, targetIn)
                     }
+                    exportFile
                 }
                 withContext(Dispatchers.Main) { onShareReady(exportFile) }
             } catch (e: CancellationException) {

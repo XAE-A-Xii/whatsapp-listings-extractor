@@ -1,7 +1,9 @@
 # Inventory export
 
-The Android **Master Property Inventory** action uses a disk-backed export pipeline.
-The app scans the last 7 days. That window starts at 00:00 seven days before the latest message's date.
+The Android **Master Property Inventory** action, per-project CSVs, and the all-projects ZIP use a disk-backed export pipeline.
+On the Project Sub-Excels screen, the scan window can be set to 15 days, 1 month (30 days, the default), or Custom (1–90 days).
+Every window is rolling and starts at 00:00 on the date N days before the newest message in the backup.
+Export file names carry the window suffix (for example, `Inventory_<Project>_15d.csv`, `..._30d.csv`, or `..._30d.zip`).
 
 The app reads text-only messages from active group chats through scoped SQLite
 cursors. It caches parsed text in `noBackupFilesDir/inventory_cache/parsed-text.db`,

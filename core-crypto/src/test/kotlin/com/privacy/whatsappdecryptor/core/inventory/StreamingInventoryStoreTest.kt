@@ -147,8 +147,8 @@ class StreamingInventoryStoreTest {
             assertTrue(m3mRows.all { it.society == m3mSummary.society })
 
             // Test filename utility
-            val fileName = InventoryCsvWriter.subExcelFileName("SMART WORLD DXP", 3)
-            assertEquals("Inventory_SMART_WORLD_DXP_3m.csv", fileName)
+            val fileName = InventoryCsvWriter.subExcelFileName("SMART WORLD DXP", 30)
+            assertEquals("Inventory_SMART_WORLD_DXP_30d.csv", fileName)
         }
 
         // Reopen same database file to ensure no "table listings already exists" error
