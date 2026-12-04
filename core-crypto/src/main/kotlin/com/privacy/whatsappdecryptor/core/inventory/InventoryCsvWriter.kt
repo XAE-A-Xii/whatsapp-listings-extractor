@@ -22,10 +22,10 @@ object InventoryCsvWriter {
         "is_duplicate"
     )
 
-    fun subExcelFileName(projectName: String, months: Long): String {
+    fun subExcelFileName(projectName: String, days: Long): String {
         val sanitized = projectName.trim().replace(Regex("[^A-Za-z0-9_]+"), "_").trim('_')
         val name = if (sanitized.isEmpty()) "Project" else sanitized
-        return "Inventory_${name}_${InventoryWindow.suffix(months)}.csv"
+        return "Inventory_${name}_${InventoryWindow.suffix(days)}.csv"
     }
 
     fun singleLineCsvText(value: String?): String {
