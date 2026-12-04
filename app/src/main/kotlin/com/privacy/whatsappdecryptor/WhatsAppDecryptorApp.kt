@@ -23,11 +23,15 @@ class WhatsAppDecryptorApp : Application() {
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(channel)
+            manager.createNotificationChannel(
+                NotificationChannel(AUTO_RUN_CHANNEL_ID, "Daily inventory", NotificationManager.IMPORTANCE_DEFAULT)
+            )
         }
     }
 
     companion object {
         const val DECRYPTION_CHANNEL_ID = "channel_decryption_progress"
+        const val AUTO_RUN_CHANNEL_ID = "channel_auto_run"
         const val NOTIFICATION_ID = 1001
     }
 }
