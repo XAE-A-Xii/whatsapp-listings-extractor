@@ -19,18 +19,17 @@ object InventoryRunner {
 
         val reader = WhatsAppDatabaseReader.open(dbFile)
 
-        // Reference date: last 3 calendar months from latest message in backup
-        // Or from today
-        val threeMonthsAgo = LocalDate.now().minusMonths(3).withDayOfMonth(1)
+        // Reference date: rolling 30 days from today
+        val cutoffMillis = InventoryWindow.cutoff(LocalDate.now(), InventoryWindow.ONE_MONTH)
             .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-        println("Fetching text messages from all group chats since: $threeMonthsAgo")
+        println("Fetching text messages from all group chats since: $cutoffMillis")
 
         var extractedCount = 0
         var totalRows = 0
 
         val elapsed = measureTimeMillis {
-            val messagesSeq = reader.getRecentGroupTextMessages(threeMonthsAgo)
+            val messagesSeq = reader.getRecentGroupTextMessages(cutoffMillis)
             val listings = PropertyListingExtractor.extractListings(messagesSeq) { progress ->
                 print("\rProcessed $progress messages...")
             }
