@@ -9,11 +9,9 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
-import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import com.privacy.whatsappdecryptor.WhatsAppDecryptorApp
-import com.privacy.whatsappdecryptor.core.crypto.Crypt15StreamingDecryptor
-import com.privacy.whatsappdecryptor.core.database.AndroidWhatsAppDatabaseReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,72 +59,43 @@ class DecryptionForegroundService : Service() {
         }
 
         decryptionJob = serviceScope.launch {
-            val stagingFile = File(noBackupFilesDir, "msgstore_staging.db")
-            val targetFile = File(noBackupFilesDir, "msgstore_decrypted.db")
-
             var lastNotificationPercent = -1
 
             try {
-                // Determine file size from ContentResolver
-                var fileSize = -1L
-                contentResolver.query(sourceUri, null, null, null, null)?.use { cursor ->
-                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (sizeIndex != -1 && cursor.moveToFirst()) {
-                        fileSize = cursor.getLong(sizeIndex)
-                    }
-                }
-
-                // Storage pre-flight check
-                val storageCheck = StoragePreflight.checkStorage(noBackupFilesDir, fileSize)
-                if (!storageCheck.hasEnoughSpace) {
-                    val msg = "Insufficient storage space: need ~${StoragePreflight.formatBytes(storageCheck.requiredBytes)}, " +
-                            "only ${StoragePreflight.formatBytes(storageCheck.availableBytes)} available."
-                    _progressState.value = DecryptionProgressState.Error(msg)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    return@launch
-                }
-
-                _progressState.value = DecryptionProgressState.ReadingHeader
-
+                lateinit var targetFile: File
                 val elapsed = measureTimeMillis {
-                    contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                        Crypt15StreamingDecryptor.decrypt(
-                            inputStream = inputStream,
-                            outputFile = stagingFile,
-                            hexKey = hexKey,
-                            totalBytes = fileSize,
-                            onProgress = { processed, total ->
-                                val percent = if (total > 0) ((processed * 100) / total).toInt() else 0
-                                _progressState.value = DecryptionProgressState.Decrypting(processed, total, percent)
+                    targetFile = BackupDecryptor.decrypt(
+                        context = this@DecryptionForegroundService,
+                        source = sourceUri,
+                        hexKey = hexKey,
+                        onReadingHeader = {
+                            _progressState.value = DecryptionProgressState.ReadingHeader
+                        },
+                        onValidating = {
+                            _progressState.value = DecryptionProgressState.ValidatingDatabase
+                            updateNotification("Validating database schema...", 0, 0, true)
+                        },
+                        onProgress = { processed, total ->
+                            val percent = if (total > 0) ((processed * 100) / total).toInt() else 0
+                            _progressState.value = DecryptionProgressState.Decrypting(processed, total, percent)
 
-                                // Update notification periodically to avoid system throttle
-                                if (percent != lastNotificationPercent && (percent % 2 == 0 || percent == 100)) {
-                                    val mbProcessed = processed / (1024 * 1024)
-                                    val mbTotal = total / (1024 * 1024)
-                                    updateNotification("Decrypting: $percent% ($mbProcessed MB / $mbTotal MB)", percent, 100, false)
-                                    lastNotificationPercent = percent
-                                }
+                            // Update notification periodically to avoid system throttle
+                            if (percent != lastNotificationPercent && (percent % 2 == 0 || percent == 100)) {
+                                val mbProcessed = processed / (1024 * 1024)
+                                val mbTotal = total / (1024 * 1024)
+                                updateNotification("Decrypting: $percent% ($mbProcessed MB / $mbTotal MB)", percent, 100, false)
+                                lastNotificationPercent = percent
                             }
-                        )
-                    } ?: throw IllegalStateException("Unable to open input stream for selected backup file")
-                }
-
-                // Validate SQLite output with fast sanity check
-                _progressState.value = DecryptionProgressState.ValidatingDatabase
-                updateNotification("Validating database schema...", 0, 0, true)
-
-                AndroidWhatsAppDatabaseReader.open(stagingFile).use { reader ->
-                    // Verified: rename staging to target
-                    if (targetFile.exists()) targetFile.delete()
-                    stagingFile.renameTo(targetFile)
+                        }
+                    )
                 }
 
                 _progressState.value = DecryptionProgressState.Complete(targetFile, elapsed)
                 updateNotification("Decryption complete!", 100, 100, false)
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (stagingFile.exists()) stagingFile.delete()
                 _progressState.value = DecryptionProgressState.Error(
                     message = e.localizedMessage ?: "Decryption failed",
                     throwable = e
@@ -140,7 +109,7 @@ class DecryptionForegroundService : Service() {
 
     private fun cancelDecryption() {
         decryptionJob?.cancel()
-        val stagingFile = File(noBackupFilesDir, "msgstore_staging.db")
+        val stagingFile = File(noBackupFilesDir, BackupDecryptor.STAGING_FILE_NAME)
         if (stagingFile.exists()) stagingFile.delete()
         _progressState.value = DecryptionProgressState.Idle
         stopForeground(STOP_FOREGROUND_REMOVE)
